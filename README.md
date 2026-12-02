@@ -692,6 +692,31 @@ mihomo 的规则是「国内直连 + 其余走节点」，所以浏览器两头�
 
 ---
 
+### 4.16 事故：FlClash 的 TUN 把 frp 隧道掐了（12-02）
+
+现象：公网 `110.40.183.197:8000` 全部超时（连 `/api/health` 都 000），但本机 c2a、mihomo 都正常。
+
+排查：
+
+```
+frpc 日志：  connect to server error: connection write timeout
+             login to the server failed: connection write timeout
+裸 socket：  连 110.40.183.197:7000 → 2ms connected，但 write 8s 不 flush → 超时
+路由：       到 110.40.183.197 走 ifIndex=62「FlClash Meta Tunnel」
+```
+
+根因：**FlClash 开了 TUN 模式**，frpc 的出站连接被 TUN 接管，走机场节点出去再连 frps:7000，
+写不出去 → 登录失败 → 隧道没有 proxy → 公网 8000 只剩一个空 listener。
+
+处理：
+
+1. 结束 FlClash（GUI 一停 TUN 网卡随之消失，`Find-NetRoute` 回到以太网）；
+2. 重启 frpc → `login to server success`，公网立刻恢复（`/api/health` 401、`/c2a/health` 200）；
+3. 系统代理从 `127.0.0.1:7890`（FlClash，已消失）改为 `127.0.0.1:7891`（我们自己的 mihomo）；
+4. 确认 FlClash 没有开机自启（启动文件夹与 HKCU/HKLM Run 都没有它）。
+
+结论：**FlClash 的 TUN 和 frp 不能共存**。要代理就用 7891（mihomo），别再开 FlClash 的 TUN。
+
 ## 五、验证记录（本机实跑）
 
 ### 5.1 真实自拍（1080×1920，室内杂背景，有胡渣）
