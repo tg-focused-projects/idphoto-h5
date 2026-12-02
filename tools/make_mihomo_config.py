@@ -53,6 +53,8 @@ out = {
     'mode': 'rule',
     'log-level': 'warning',
     'ipv6': False,
+    # 绑定物理网卡：这样即使 FlClash 开着 TUN，mihomo 的出站也不会被 TUN 抓走
+    'interface-name': os.environ.get('MIHOMO_IFACE', '以太网'),
     'external-controller': CTRL,
     'secret': SECRET,
     'dns': {
@@ -79,6 +81,7 @@ out = {
     ],
     'rules': [
         # 国内直连：这样 7891 也能当系统代理用，不会把国内流量绕出国
+        'IP-CIDR,110.40.183.197/32,DIRECT,no-resolve',
         'DOMAIN-SUFFIX,cn,DIRECT',
         'DOMAIN-SUFFIX,qq.com,DIRECT',
         'DOMAIN-SUFFIX,weixin.qq.com,DIRECT',

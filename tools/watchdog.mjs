@@ -56,7 +56,22 @@ function tcpOpen(port, host = '127.0.0.1', timeout = 2000) {
   });
 }
 
+/** 经本机 mihomo(7891) 发 HTTP 请求 —— mihomo 绑定了物理网卡，不受 FlClash TUN 影响 */
+function proxiedHttpCode(url, timeout = 12000) {
+  return new Promise((resolve) => {
+    const u = new URL(url);
+    const req = http.request({ host: '127.0.0.1', port: 7891, path: url, method: 'GET', headers: { Host: u.host }, timeout }, (res) => {
+      res.resume();
+      resolve(res.statusCode || 0);
+    });
+    req.on('timeout', () => { req.destroy(); resolve(0); });
+    req.on('error', () => resolve(0));
+    req.end();
+  });
+}
+
 function httpCode(url, timeout = 8000) {
+
   return new Promise((resolve) => {
     const req = http.get(url, { timeout }, (res) => { res.resume(); resolve(res.statusCode || 0); });
     req.on('timeout', () => { req.destroy(); resolve(0); });
@@ -160,6 +175,29 @@ async function tick() {
     lastRestart = Date.now();
   }
 
+  // 3.7) 自建代理内核（mihomo 7891）+ 节点守护（proxy-watch）
+  // 优先级最高：frpc 现在依赖它（transport.proxyURL = 7891），所以不受 cooldown 限制
+  if (!(await tcpOpen(7891))) {
+    const exe = 'C:\\DSH\\tools\\mihomo\\mihomo.exe';
+    if (fs.existsSync(exe)) {
+      spawnDetached(exe, ['-d', 'C:\\DSH\\tools\\mihomo', '-f', 'C:\\DSH\\tools\\mihomo\\config.yaml']);
+      for (let i = 0; i < 24 && !(await tcpOpen(7891)); i++) await sleep(500);
+      acts.push((await tcpOpen(7891)) ? 'started mihomo:7891' : 'FAILED start mihomo');
+    } else {
+      acts.push('mihomo.exe 不存在（C:\\DSH\\tools\\mihomo）');
+    }
+    lastRestart = Date.now();
+  }
+  {
+    const hb = path.join(ROOT, '.proxy-watch.heartbeat');
+    let stale = true;
+    try { stale = Date.now() - fs.statSync(hb).mtimeMs > 240_000; } catch { stale = true; }
+    if (stale && (await tcpOpen(7891))) {
+      spawnDetached(process.execPath, [path.join(ROOT, 'tools', 'proxy-watch.mjs')], { cwd: ROOT });
+      acts.push('started proxy-watch');
+    }
+  }
+
   // 3) 隧道进程
   if (!frpcRunning()) {
     acts.push(startFrpc() ? 'started frpc' : 'FAILED start frpc (bin/token missing)');
@@ -181,42 +219,14 @@ async function tick() {
     c2aMisses = 0;
   }
 
-  // 3.7) 自建代理内核（mihomo 7891）+ 节点守护（proxy-watch）
-  if (!(await tcpOpen(7891))) {
-    if (cooldownOk()) {
-      const exe = 'C:\\DSH\\tools\\mihomo\\mihomo.exe';
-      if (fs.existsSync(exe)) {
-        spawnDetached(exe, ['-d', 'C:\\DSH\\tools\\mihomo', '-f', 'C:\\DSH\\tools\\mihomo\\config.yaml']);
-        for (let i = 0; i < 20 && !(await tcpOpen(7891)); i++) await sleep(500);
-        acts.push((await tcpOpen(7891)) ? 'started mihomo:7891' : 'FAILED start mihomo');
-      } else {
-        acts.push('mihomo.exe 不存在（C:\\DSH\\tools\\mihomo）');
-      }
-      lastRestart = Date.now();
-    }
-  }
-  {
-    const hb = path.join(ROOT, '.proxy-watch.heartbeat');
-    let stale = true;
-    try { stale = Date.now() - fs.statSync(hb).mtimeMs > 240_000; } catch { stale = true; }
-    if (stale && (await tcpOpen(7891))) {
-      spawnDetached(process.execPath, [path.join(ROOT, 'tools', 'proxy-watch.mjs')], { cwd: ROOT });
-      acts.push('started proxy-watch');
-    }
-  }
-
-  // 4) 公网体检
+  // 4) 公网体检（只记录，不重启 frpc）
+  // 注意：本机开着 FlClash TUN 时，从这里直连公网 IP 会被 TUN 抓走 → 必然失败，
+  // 那不是隧道的问题。所以只做「经 mihomo 绑物理网卡」的探测，失败也仅记日志。
   const c2 = await httpCode(`http://127.0.0.1:${LOCAL_PORT}/api/health`);
   if (c2 === 200 || c2 === 401) {
-    const pub = await httpCode(`${PUBLIC_URL}/api/health`, 12000);
+    const pub = await proxiedHttpCode(`${PUBLIC_URL}/api/health`, 12000);
     if (pub !== 200 && pub !== 401) {
-      if (!cooldownOk()) return;
-      killFrpc();
-      await sleep(1500);
-      startFrpc();
-      await sleep(6000);
-      acts.push(`public=${pub} -> restarted frpc, now=${await httpCode(`${PUBLIC_URL}/api/health`, 12000)}`);
-      lastRestart = Date.now();
+      acts.push(`public(经7891)=${pub}（仅记录，不重启 frpc）`);
     }
   }
 

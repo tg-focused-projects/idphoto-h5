@@ -18,6 +18,9 @@ serverPort = 7000
 
 auth.token = "{{ .Envs.FRP_AUTH_TOKEN }}"
 transport.tls.enable = true
+# 经本机 mihomo(7891) 出站：mihomo 绑定了物理网卡(interface-name)，
+# 所以即使 FlClash 开着 TUN，frpc 也不会被 TUN 劫持。
+transport.proxyURL = "http://127.0.0.1:7891"
 
 [[proxies]]
 name = "idphoto-api"

@@ -717,46 +717,63 @@ frpc 日志：  connect to server error: connection write timeout
 
 结论：**FlClash 的 TUN 和 frp 不能共存**。要代理就用 7891（mihomo），别再开 FlClash 的 TUN。
 
-### 4.17 让 FlClash 和 frpc 隧道共存（12-02）
+### 4.17 FlClash（含 TUN）与 frpc 隧道共存（12-02）
 
-**结论：FlClash 用「系统代理」模式可以和 frp 共存；开 TUN 就不行。**
+**结论：可以共存，关键是让 mihomo 绑定物理网卡。**
 
-原因（实测数据）：
+先测清楚了为什么 TUN 一开隧道就死：
 
 | 路径 | 到 frps:7000 的 TLS 握手 |
 |---|---|
-| 直连（物理网卡） | ✔ 45ms，TLSv1.3 |
-| 经 FlClash 7890 | CONNECT 200，然后 **TLS 超时**（机场节点不放行 CN 的 7000 端口） |
-| 经我们 mihomo 7891 | CONNECT 200，**TLS 超时**（同上） |
+| 直连物理网卡 | ✔ 45ms，TLSv1.3 |
+| 经 FlClash 7890 | CONNECT 200 → **TLS 超时**（机场不放行 CN 的 7000 端口） |
+| 经 mihomo 7891（未绑网卡） | CONNECT 200 → **TLS 超时**（同上） |
 
-TUN 模式下 frpc 的出站被 TUN 抓走 → 走节点 → TLS 写不进去 → login to the server failed: connection write timeout → 隧道没有 proxy → 公网 8000 变空 listener。
+所以 frpc 一旦被 TUN 抓走就必然 login to the server failed: connection write timeout。
 
-**采用的配置**：
+**解法：mihomo 出站绑定物理网卡，frpc 走 mihomo**
 
-`jsonc
-// FlClash shared_preferences.json → flutter.config
-"vpnProps":      { "enable": false },   // TUN 关
-"networkProps":  { "systemProxy": true } // 系统代理开（7890）
+`yaml
+# C:\DSH\tools\mihomo\config.yaml（由 tools/make_mihomo_config.py 生成）
+interface-name: 以太网        # 关键：绑定物理网卡，绕开 FlClash TUN
+rules:
+  - IP-CIDR,110.40.183.197/32,DIRECT,no-resolve   # frps 直连
+  - ...国内直连规则...
+  - MATCH,PROXY
 `
 
-于是三条路各走各的，互不干扰：
-
-`
-浏览器/系统  → 系统代理 7890（FlClash）        → 机场节点
-c2a 生图     → 127.0.0.1:7891（我们的 mihomo）  → 机场节点 + 自动选节点
-frpc 隧道    → 直连物理网卡 → frps:7000 ✓
+`	oml
+# frpc.toml
+transport.tls.enable = true
+transport.proxyURL = "http://127.0.0.1:7891"     # 经 mihomo 出站
 `
 
-**如果非要开 TUN**：只能给 frps 的 IP 加一条排除路由（需要管理员权限）：
+链路：
+
+`
+frpc → 127.0.0.1:7891（loopback，不经过 TUN）
+     → mihomo 命中 DIRECT 规则，绑定「以太网」直连
+     → frps:110.40.183.197:7000  ✔ TLS 27ms
+`
+
+于是三者同时可用（实测，FlClash TUN 开着）：
+
+| 用途 | 路径 | 结果 |
+|---|---|---|
+| 浏览器/其它应用 | 系统代理 7890（FlClash） | 微信 200、github 200 |
+| c2a 生图 | 7891 → 机场节点 | chatgpt 401 |
+| frp 公网隧道 | frpc → 7891 → DIRECT → frps | 公网 /api/health **401**、/c2a/health **200** |
+
+**注意**：本机开着 TUN 时，直接 curl http://110.40.183.197:8000/... 会被 TUN 抓走从而超时，
+这**不代表**隧道有问题。验隧道请走绑定路径：
 
 `powershell
-route -p add 110.40.183.197 mask 255.255.255.255 192.168.71.1 metric 1
+curl.exe -m 12 --proxy http://127.0.0.1:7891 -o NUL -w "%{http_code}
+" http://110.40.183.197:8000/api/health
 `
 
-（FlClash 的 patchClashConfig.tun.route-exclude-address 不被它持久化，改完启动会被覆盖，验证过无效。）
-
-**注意**：FlClash 没有开机自启（启动文件夹与 HKCU/HKLM Run 都没有）。重启机器后要手动开 FlClash，否则系统代理指向的 7890 没人听、浏览器会报 ERR_PROXY_CONNECTION_FAILED。
-
+watchdog 也已相应调整：mihomo 优先起（不受 cooldown 限制），公网体检改为「经 7891 探测、只记录不重启 frpc」，
+避免 TUN 存在时误杀 frpc。
 ## 五、验证记录（本机实跑）
 
 ### 5.1 真实自拍（1080×1920，室内杂背景，有胡渣）
